@@ -180,6 +180,10 @@
         "Name": "Record Blind GM Rolls",
         "Hint": "Record GM blind rolls in the dice stats."
       },
+      "BlindRollBatchSize": {
+        "Name": "Blind Roll Batch Size",
+        "Hint": "Requires Record Blind GM Rolls. Use 1 for immediate statistics or 2–20 to reveal each player's blind rolls in batches. For example, 3 publishes all three together. Partial batches survive restarts. Setting this to 1 releases pending rolls."
+      },
       "AllowGmStats": {
         "Name": "Allow Players to See GM Stats",
         "Hint": "Allow non-GM users to include GM stats in player lists and All Players views."

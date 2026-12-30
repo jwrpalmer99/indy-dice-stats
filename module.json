@@ -1,7 +1,7 @@
 {
   "id": "indy-dice-stats",
   "title": "Indy Dice Stats",
-  "description": "Track and visualise dice statistics in D&D 5e and Pathfinder 2e.",
+  "description": "Track and visualise dice statistics in D&D 4e, D&D 5e and Pathfinder 2e.",
   "version": "#{VERSION}#",
   "authors": [{ "name": "PinguTwo" }],
   "compatibility": { "minimum": "13", "verified": "14" },

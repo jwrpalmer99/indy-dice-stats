@@ -16,6 +16,7 @@ import {
   normalizeActionType,
   normalizeGlobalStats,
   normalizeLatestRoll,
+  queueBlindRolls,
   resetUserStats,
   resolveUserIdFromActor,
   resolveMessageAuthorId,
@@ -47,7 +48,8 @@ Hooks.once("init", () => {
     scope: "world",
     config: true,
     type: Boolean,
-    default: true
+    default: true,
+    onChange: resumeBlindRolls
   });
 
   game.settings.register(MODULE_ID, "restrictToGm", {
@@ -87,7 +89,26 @@ Hooks.once("init", () => {
     scope: "world",
     config: true,
     type: Boolean,
-    default: false
+    default: false,
+    onChange: resumeBlindRolls
+  });
+
+  game.settings.register(MODULE_ID, "blindRollBatchSize", {
+    name: localize("IDS.Settings.BlindRollBatchSize.Name"),
+    hint: localize("IDS.Settings.BlindRollBatchSize.Hint"),
+    scope: "world",
+    config: true,
+    type: Number,
+    range: { min: 1, max: 20, step: 1 },
+    default: 1,
+    onChange: resumeBlindRolls
+  });
+
+  game.settings.register(MODULE_ID, "blindRollQueue", {
+    scope: "world",
+    config: false,
+    type: Object,
+    default: { pending: {} }
   });
 
   game.settings.register(MODULE_ID, "allowPlayersSeeGmStats", {
@@ -165,8 +186,10 @@ Hooks.once("init", () => {
     config: false,
     type: Object,
     default: createGlobalStats(),
-    onChange: (value) => {
-      state.globalStats = normalizeGlobalStats(value);
+    onChange: (value, options, userId) => {
+      // A newer roll may have arrived while the GM's own write was in flight.
+      if (game.user.isActiveGM && userId === game.user.id) return;
+      state.globalStats = normalizeGlobalStats(structuredClone(value));
     }
   });
 
@@ -375,18 +398,30 @@ function scheduleRollProcessing(messageId, handler) {
   }, delayMs);
 }
 
+function resumeBlindRolls() {
+  if (game.ready && game.user.isActiveGM) {
+    return queueBlindRolls();
+  }
+}
+
+Hooks.on("userConnected", user => {
+  if (user.isGM) return resumeBlindRolls();
+});
+
 Hooks.once("ready", async () => {
   if (isModuleRestrictedForCurrentUser()) {
     closeOpenPlayerApps();
     return;
   }
   getGlobalStats();
+  game.socket.io?.on("reconnect", resumeBlindRolls);
   watchThemeChanges();
   game.socket.on(`module.${MODULE_ID}`, async (message) => {
     if (isModuleRestrictedForCurrentUser()) return;
     if (!message || typeof message !== "object") return;
     if (message.type === "statsUpdated") {
-      state.globalStats = normalizeGlobalStats(game.settings.get(MODULE_ID, "globalStats"));
+      if (game.user.isActiveGM) return;
+      state.globalStats = normalizeGlobalStats(structuredClone(game.settings.get(MODULE_ID, "globalStats")));
       return;
     }
     if (message.type === "statsSnapshot") {
@@ -404,7 +439,7 @@ Hooks.once("ready", async () => {
       return;
     }
     if (message.type !== "roll" && message.type !== "rolls") return;
-    if (!game.user?.isGM) return;
+    if (!game.user?.isActiveGM) return;
     const payloads = message.type === "rolls"
       ? (Array.isArray(message.data) ? message.data : [])
       : (message.data ? [message.data] : []);
@@ -415,12 +450,17 @@ Hooks.once("ready", async () => {
     if (!valid.length) return;
     for (const payload of valid) {
       if (payload.messageId && state.processedMessages.has(payload.messageId)) return;
+      if (payload.messageId && isBlindGmRollMessage(game.messages?.get(payload.messageId), payload.userId)) {
+        payload.visibility = { ...payload.visibility, blind: true };
+      }
     }
-    handleRollPayloadsLocally(valid);
+    const result = handleRollPayloadsLocally(valid);
     for (const payload of valid) {
       if (payload.messageId) markMessageProcessed(payload.messageId);
     }
+    return result;
   });
+  await resumeBlindRolls();
 });
 
 Hooks.on("diceSoNiceRollStart", (messageId, data) => {
@@ -632,6 +672,12 @@ Hooks.on("createChatMessage", async (message, options, userId) => {
   if (authorId && authorId !== userId) return;
   if (state.processedMessages.has(message.id)) return;
   if (!Array.isArray(message.rolls) || message.rolls.length === 0) return;
+  // Capture blind chat directly on the active GM. Don't wait for dice animations
+  // or send a player's blind results back over the module socket.
+  if (isBlindGmRollMessage(message, userId)) {
+    if (!game.user.isActiveGM) return;
+    if (game.settings.get(MODULE_ID, "blindRollBatchSize") > 1) return handleChatMessageRoll(message, userId);
+  }
   console.log("Indy Dice Stats | createChatMessage", {
     messageId: message?.id || message?._id,
     userId,
@@ -655,7 +701,7 @@ function handleChatMessageRoll(message, userId) {
   const skipGmBlind = !recordGmBlindRolls && isGmBlindRoll;
   if (skipSelf || skipGmPrivate || skipGmBlind) {
     const authorId = resolveMessageAuthorId(message);
-    if (game.user?.isGM && (authorId === game.user?.id && isSelfRoll) || isGmPrivateRoll || isGmBlindRoll) {
+    if (game.user?.isGM && ((authorId === game.user?.id && isSelfRoll) || isGmPrivateRoll || isGmBlindRoll)) {
       const rolls = getRollsFromMessage(message);
       const actionType = extractActionType(message, rolls[0], state.workflowMeta.get(message.id));
       const originUserId = resolveUserIdFromMessage(message, userId) || game.user?.id;
@@ -677,12 +723,9 @@ function handleChatMessageRoll(message, userId) {
   const originUserId = resolveUserIdFromMessage(message, userId) || game.user?.id;
   const payloads = buildPayloadsFromRolls(rolls, actionType, originUserId, message, state.workflowMeta.get(message.id));
   if (!payloads.length) return;
-  if (game.user?.isGM) {
-    handleRollPayloadsLocally(payloads);
-  } else {
-    game.socket.emit(`module.${MODULE_ID}`, { type: "rolls", data: payloads });
-  }
   markMessageProcessed(message.id);
+  if (game.user?.isGM) return handleRollPayloadsLocally(payloads);
+  game.socket.emit(`module.${MODULE_ID}`, { type: "rolls", data: payloads });
 }
 
 Hooks.on("midi-qol.RollComplete", async (workflow) => {
@@ -691,6 +734,11 @@ Hooks.on("midi-qol.RollComplete", async (workflow) => {
     messageId: workflow?.itemCardId || workflow?.chatMessageId || workflow?.messageId
   });
   const messageId = workflow?.itemCardId || workflow?.chatMessageId || workflow?.messageId;
+  const mode = workflow?.rollOptions?.rollMode || workflow?.options?.rollMode || workflow?.rollMode;
+  if (game.settings.get(MODULE_ID, "blindRollBatchSize") > 1 &&
+      (/blind/i.test(mode) || isBlindGmRollMessage(game.messages?.get(messageId)))) {
+    return handleMidiQolWorkflow(workflow);
+  }
   scheduleRollProcessing(messageId, () => {
     handleMidiQolWorkflow(workflow);
   });
@@ -743,14 +791,16 @@ async function handleMidiQolWorkflow(workflow) {
   const mode = workflow?.rollOptions?.rollMode || workflow?.options?.rollMode || workflow?.rollMode;
   const modeLower = typeof mode === "string" ? mode.toLowerCase() : "";
   if (!isSelfRoll && modeLower.includes("self")) isSelfRoll = true;
-  if (!isGmPrivateRoll && modeLower.includes("gm")) isGmPrivateRoll = true;
   if (!isGmBlindRoll && modeLower.includes("blind")) isGmBlindRoll = true;
+  if (isGmBlindRoll) {
+    isSelfRoll = isGmPrivateRoll = false;
+  } else if (modeLower.includes("gm")) isGmPrivateRoll = true;
 
   const skipSelf = !recordSelfRolls && isSelfRoll;
   const skipGmPrivate = !recordGmPrivateRolls && isGmPrivateRoll;
   const skipGmBlind = !recordGmBlindRolls && isGmBlindRoll;
   if (skipSelf || skipGmPrivate || skipGmBlind) {
-   if (game.user?.isGM && (workflowUserId === game.user?.id  && isSelfRoll) || isGmPrivateRoll || isGmBlindRoll) {
+    if (game.user?.isGM && ((workflowUserId === game.user?.id && isSelfRoll) || isGmPrivateRoll || isGmBlindRoll)) {
       const rolls = collectWorkflowRolls(workflow, {
         debug: game.settings.get(MODULE_ID, "debugMidiQOL")
       });
@@ -799,8 +849,16 @@ async function handleMidiQolWorkflow(workflow) {
     }
   );
   if (!payloads.length) return;
+  if (isGmBlindRoll) {
+    if (messageId && game.messages?.get(messageId)?.rolls?.length && !game.user.isGM) return;
+    if (messageId) markMessageProcessed(messageId);
+    for (const payload of payloads) {
+      payload.messageId = messageId || null;
+      payload.visibility = { blind: true, rollMode: "blindroll" };
+    }
+  }
   if (game.user?.isGM) {
-    handleRollPayloadsLocally(payloads);
+    return handleRollPayloadsLocally(payloads);
   } else {
     game.socket.emit(`module.${MODULE_ID}`, { type: "rolls", data: payloads });
   }

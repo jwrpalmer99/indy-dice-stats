@@ -1,6 +1,6 @@
 # Indy Dice Stats
 
-A Foundry VTT module for D&D 5e and Pathfinder 2e that tracks and monitors dice roll statistics per player, die type, action type, and save/check detail by session or in total. It also supports Midi-QOL workflows and provides a polished dashboard with charts and comparison tools.
+A Foundry VTT module for D&D 4e, D&D 5e and Pathfinder 2e that tracks and monitors dice roll statistics per player, die type, action type, and save/check detail by session or in total. It also supports Midi-QOL workflows and provides a polished dashboard with charts and comparison tools.
 
 <img width="911" height="862" alt="compare_stats" src="https://github.com/user-attachments/assets/c6aed73d-6fb9-4c80-99cd-fa4ce3a78987" />
 </br>
@@ -14,7 +14,7 @@ A Foundry VTT module for D&D 5e and Pathfinder 2e that tracks and monitors dice 
 - Tracks roll distributions by player, action type, die type, and session/date.
 - Trend view over time for the selected die (click the Distribution title).
 - Streaks heatmap view (click the Distribution title to cycle views).
-- Supports standard D&D 5e, Pathfinder 2e, and Midi-QOL rolls.
+- Supports D&D 5e, Pathfinder 2e, and Midi-QOL rolls. D&D 4e roll categories, including death saves, require a system version that supplies D&D 4e roll flags.
 - Translation-ready UI and settings via `lang/en.json`.
 - Live "Latest Roll" monitor (optional, with d20-only and privacy-aware display).
 - Floating monitor window (scene control telescope icon), auto-resizes to show long rolls.
@@ -28,8 +28,8 @@ A Foundry VTT module for D&D 5e and Pathfinder 2e that tracks and monitors dice 
 
 ## Requirements
 
-- Foundry VTT v13
-- D&D 5e or Pathfinder 2e
+- Foundry VTT v13 or v14
+- D&D 4e, D&D 5e or Pathfinder 2e
 - Optional: Midi-QOL (for workflow roll capture)
 
 ## Installation
@@ -60,6 +60,12 @@ A Foundry VTT module for D&D 5e and Pathfinder 2e that tracks and monitors dice 
   - Record GM private rolls (gmroll) in stats.
 - **Record Blind GM Rolls** (World)
   - Record GM blind rolls (blindroll) in stats.
+- **Blind Roll Batch Size** (World)
+  - With blind recording enabled, leave this at **1** for immediate statistics or choose **2–20**. At **3**, the first two blind messages from each player wait until their third. A message with several dice or roll types counts once. Public rolls and private GM rolls do not advance the batch.
+  - The active GM can see the individual result in the monitor. Players see only the released statistics. Each roll keeps its original date. Streaks follow the order in which batches and public rolls enter the statistics.
+  - Reducing the size releases complete batches. Set it to **1** to release everything. Turning off blind recording pauses partial batches. Resetting a player or all statistics also clears the corresponding pending rolls.
+  - The active GM saves pending batches in a separate world setting. A replacement GM or reopened world can resume even after chat is cleared. Rolls missed while no GM was connected can only be recovered if the messages are still available in Foundry chat when the GM returns.
+  - Batching prevents accidental spoilers in the dashboard and monitor. Foundry world settings are accessible to clients, so this is not a security boundary against someone inspecting raw data.
 - **Allow Players to See GM Stats** (World)
   - Include/exclude GM stats from non-GM views and All Players.
 - **Show Actor Names to Players** (World)
