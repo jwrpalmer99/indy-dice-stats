@@ -73,9 +73,11 @@ export function normalizeGlobalStats(raw) {
   const normalized = normalizeStats(raw);
   base.v = normalized.v;
   base.updatedAt = normalized.updatedAt;
+  if (raw.blindReceipt) base.blindReceipt = raw.blindReceipt;
   base.totals = normalized.totals;
   base.dice = normalized.dice;
   base.actions = normalized.actions;
+  base.streaks = normalized.streaks;
   base.users = raw.users && typeof raw.users === "object" ? raw.users : {};
   base.byDate = raw.byDate && typeof raw.byDate === "object" ? raw.byDate : {};
   base.usersByDate = raw.usersByDate && typeof raw.usersByDate === "object" ? raw.usersByDate : {};
@@ -623,7 +625,8 @@ function extractVisibilityFromMessage(message, userId) {
   return {
     rollMode: rollMode ? String(rollMode) : null,
     whisper,
-    blind: !!(message.blind ?? message.data?.blind ?? message.system?.blind),
+    blind: !!(message.blind ?? message.data?.blind ?? message.system?.blind)
+      || String(rollMode).toLowerCase().includes("blind"),
     authorId,
     userId: userId || null
   };
@@ -644,7 +647,7 @@ export function resolveMessageAuthorId(message) {
 
 export function isSelfRollMessage(message, userId) {
   const visibility = extractVisibilityFromMessage(message, userId);
-  if (!visibility) return false;
+  if (!visibility || visibility.blind) return false;
   const mode = String(visibility.rollMode || "").toLowerCase();
   if (mode.includes("self")) return true;
   if (mode.includes("gm") || mode.includes("blind")) return false;
@@ -656,7 +659,7 @@ export function isSelfRollMessage(message, userId) {
 
 export function isGmPrivateRollMessage(message, userId) {
   const visibility = extractVisibilityFromMessage(message, userId);
-  if (!visibility) return false;
+  if (!visibility || visibility.blind) return false;
   // const authorIsGm = visibility.authorId
   //   ? !!game.users?.get?.(visibility.authorId)?.isGM
   //   : false;
@@ -666,14 +669,7 @@ export function isGmPrivateRollMessage(message, userId) {
 }
 
 export function isBlindGmRollMessage(message, userId) {
-  const visibility = extractVisibilityFromMessage(message, userId);
-  if (!visibility) return false;
-  // const authorIsGm = visibility.authorId
-  //   ? !!game.users?.get?.(visibility.authorId)?.isGM
-  //   : false;
-  // if (!authorIsGm) return false;
-  const mode = String(visibility.rollMode || "").toLowerCase();
-  return mode.includes("blind");
+  return !!extractVisibilityFromMessage(message, userId)?.blind;
 }
 
 function extractAdvantageFromText(value) {
@@ -790,13 +786,13 @@ export function shouldTrackMessage(message, userId) {
   if (!game.settings.get(MODULE_ID, "recordGmBlindRolls") && isBlindGmRollMessage(message, userId)) return false;
   const flags = message.flags?.[MODULE_ID];
   if (flags?.tracked === false) return false;
-  if (flags?.trackedViaSocket && game.user?.isGM) return false;
+  if (flags?.trackedViaSocket && game.user?.isGM && !isBlindGmRollMessage(message, userId)) return false;
   return true;
 }
 
 export function getGlobalStats() {
   if (state.globalStats) return state.globalStats;
-  const stored = game.settings.get(MODULE_ID, "globalStats");
+  const stored = structuredClone(game.settings.get(MODULE_ID, "globalStats"));
   state.globalStats = normalizeGlobalStats(stored);
   return state.globalStats;
 }
@@ -806,15 +802,22 @@ export function markGlobalStatsDirty() {
   stats.updatedAt = Date.now();
 }
 
+// Serialize world writes so a delayed public save cannot overwrite a newer blind batch.
+let writes = Promise.resolve();
+export function serializeStatsWrite(task) {
+  const result = writes.then(task);
+  writes = result.catch(error => console.error("Indy Dice Stats | Stats write failed", error));
+  return result;
+}
+
 export function scheduleSave() {
   if (!state.saveDebounced) {
-    state.saveDebounced = debounce(async () => {
-      try {
+    state.saveDebounced = debounce(() => {
+      serializeStatsWrite(async () => {
+        if (!game.user.isActiveGM) return;
         await game.settings.set(MODULE_ID, "globalStats", state.globalStats);
         game.socket.emit(`module.${MODULE_ID}`, { type: "statsUpdated" });
-      } catch (err) {
-        console.warn("Indy Dice Stats | Failed to save stats", err);
-      }
+      });
     }, 1500);
   }
   state.saveDebounced();
@@ -996,9 +999,7 @@ export async function resolveUserIdFromWorkflow(workflow) {
   return workflow?.user?.id || workflow?.userId || null;
 }
 
-export function handleRollPayloadsLocally(payloads) {
-  if (!payloads.length) return;
-  const globalStats = getGlobalStats();
+export function applyRollPayloads(globalStats, payloads) {
   for (const payload of payloads) {
     if (!payload?.results || !payload?.actionType || !payload?.userId) continue;
     const userId = payload.userId;
@@ -1024,8 +1025,133 @@ export function handleRollPayloadsLocally(payloads) {
     applyStreaksForSequence(dateStats, actionType, sequence, detailKey);
     applyStreaksForSequence(userDateStatsEntry, actionType, sequence, detailKey);
   }
+}
+
+// Persist a completed batch before publishing its totals. If the active GM
+// disconnects between writes, the next GM can replay it or recognize the
+// receipt saved atomically with the totals. Never include the queue in snapshots.
+async function finishBlindBatch(queue) {
+  if (!queue.release || !game.user.isActiveGM) return;
+  const { id, payloads } = queue.release;
+  const stats = getGlobalStats();
+  if (stats.blindReceipt !== id) {
+    applyRollPayloads(stats, payloads);
+    stats.blindReceipt = id;
+    markGlobalStatsDirty();
+  }
+  if (game.settings.get(MODULE_ID, "globalStats")?.blindReceipt !== id) {
+    await game.settings.set(MODULE_ID, "globalStats", stats);
+  }
+  if (!game.user.isActiveGM) return;
+  scheduleRefresh();
+  scheduleSnapshotBroadcast();
+  delete queue.release;
+  await game.settings.set(MODULE_ID, "blindRollQueue", queue);
+}
+
+// Recover chat rolls missed between active GMs. The initial boundary avoids
+// importing old chat history. Multiple messages may share a timestamp.
+function stageBlindRoll(queue, payloads, timestamp) {
+  const parts = payloads.filter(p => p.rolls > 0 && Object.keys(p.results).length);
+  if (!parts.length) return false;
+  const { userId, messageId } = parts[0];
+  if (!userId || Object.hasOwn(Object.prototype, userId)) return false;
+  if (messageId && queue.pending[userId]?.some(e => e.messageId === messageId)) return false;
+  if (messageId && timestamp && queue.cursor) {
+    if (timestamp > queue.cursor.time) queue.cursor = { time: timestamp, ids: [] };
+    if (timestamp === queue.cursor.time) {
+      if (queue.cursor.ids.includes(messageId)) return false;
+      queue.cursor.ids.push(messageId);
+    }
+  }
+  const dateKey = getDateKey(timestamp ? new Date(timestamp) : new Date());
+  const pending = queue.pending[userId] ??= [];
+  pending.push({ messageId, parts: parts.map(p => ({
+    userId, actionType: p.actionType, detailKey: p.detailKey, dateKey: p.dateKey || dateKey,
+    results: p.results, sequence: p.sequence, rolls: p.rolls
+  })) });
+  return true;
+}
+
+function recoverBlindChat(queue) {
+  let changed = false;
+  const messages = Array.from(game.messages.values())
+    .filter(m => m.timestamp >= queue.cursor.time && m.rolls?.length)
+    .sort((a, b) => a.timestamp - b.timestamp);
+  for (const message of messages) {
+    const userId = resolveMessageAuthorId(message);
+    if (!userId || !isBlindGmRollMessage(message, userId) || !shouldTrackMessage(message, userId)) continue;
+    const rolls = getRollsFromMessage(message);
+    const action = extractActionType(message, rolls[0]);
+    const payloads = buildPayloadsFromRolls(rolls, action, userId, message);
+    if (stageBlindRoll(queue, payloads, message.timestamp)) changed = true;
+    markMessageProcessed(message.id);
+  }
+  return changed;
+}
+
+export function queueBlindRolls(payloads = []) {
+  if (!game.user.isActiveGM) return;
+  const timestamp = payloads.length ? game.messages?.get(payloads[0].messageId)?.timestamp : null;
+  return serializeStatsWrite(async () => {
+    if (!game.user.isActiveGM) return;
+    const queue = structuredClone(game.settings.get(MODULE_ID, "blindRollQueue"));
+    await finishBlindBatch(queue);
+    if (!game.user.isActiveGM) return;
+    const recording = game.settings.get(MODULE_ID, "enabled") && game.settings.get(MODULE_ID, "recordGmBlindRolls");
+    const size = Math.max(1, Math.floor(Number(game.settings.get(MODULE_ID, "blindRollBatchSize")) || 1));
+    let changed = false;
+    if (!recording || size === 1) {
+      changed = !!queue.cursor;
+      delete queue.cursor;
+    } else if (!queue.cursor) {
+      queue.cursor = { time: game.time?.serverTime ?? Date.now(), ids: [] };
+      changed = true;
+    } else if (!payloads.length) {
+      changed = recoverBlindChat(queue);
+    }
+    if (payloads.length && stageBlindRoll(queue, payloads, timestamp)) changed = true;
+    if (!recording) {
+      if (changed) await game.settings.set(MODULE_ID, "blindRollQueue", queue);
+      return;
+    }
+    const release = [];
+    for (const [user, entries] of Object.entries(queue.pending)) {
+      const count = entries.length - entries.length % size;
+      for (const event of entries.splice(0, count)) release.push(...event.parts);
+      if (!entries.length) delete queue.pending[user];
+    }
+    if (release.length) queue.release = { id: foundry.utils.randomID(), payloads: release };
+    if (!release.length && !changed) return;
+    await game.settings.set(MODULE_ID, "blindRollQueue", queue);
+    await finishBlindBatch(queue);
+  });
+}
+
+async function clearBlindRolls(userId) {
+  const queue = structuredClone(game.settings.get(MODULE_ID, "blindRollQueue"));
+  if (userId === "all") {
+    const empty = { pending: {} };
+    if (queue.cursor) empty.cursor = { time: game.time?.serverTime ?? Date.now(), ids: [] };
+    await game.settings.set(MODULE_ID, "blindRollQueue", empty);
+    return;
+  }
+  await finishBlindBatch(queue);
+  if (!queue.pending[userId]) return;
+  delete queue.pending[userId];
+  await game.settings.set(MODULE_ID, "blindRollQueue", queue);
+}
+
+export function handleRollPayloadsLocally(payloads) {
+  if (!payloads.length || !game.user.isActiveGM) return;
+  const blind = payloads.some(p => p.visibility?.blind || /blind/i.test(p.visibility?.rollMode));
+  if (blind && !game.settings.get(MODULE_ID, "recordGmBlindRolls")) return;
   const latestEntry = createLatestRollEntryFromPayloads(payloads);
-  if (latestEntry) setLatestRoll(latestEntry, { broadcast: true });
+  if (latestEntry) setLatestRoll(latestEntry, { broadcast: !blind, refresh: blind });
+  if (blind && game.settings.get(MODULE_ID, "blindRollBatchSize") > 1) {
+    return queueBlindRolls(payloads);
+  }
+  applyRollPayloads(getGlobalStats(), payloads);
   markGlobalStatsDirty();
   scheduleSave();
   scheduleSnapshotBroadcast();
@@ -1497,7 +1623,13 @@ export function generateFakeDataForUser(userId) {
   scheduleRefresh();
   return { rolls: rollsAdded, sessions: sessionDates.length };
 }
-export async function resetUserStats(userId) {
+export function resetUserStats(userId) {
+  return serializeStatsWrite(() => resetStoredStats(userId));
+}
+
+async function resetStoredStats(userId) {
+  if (!game.user?.isGM || !userId) return;
+  await clearBlindRolls(userId);
   const globalStats = getGlobalStats();
   if (userId === "all") {
     state.globalStats = createGlobalStats();
@@ -1509,7 +1641,13 @@ export async function resetUserStats(userId) {
   if (!userId || !globalStats.users?.[userId]) return;
   delete globalStats.users[userId];
   delete globalStats.usersByDate?.[userId];
-  const rebuilt = recomputeGlobalStats();
+  const rebuilt = createGlobalStats();
+  rebuilt.users = globalStats.users;
+  rebuilt.usersByDate = globalStats.usersByDate || {};
+  for (const stats of Object.values(rebuilt.users)) mergeStats(rebuilt, stats);
+  for (const dates of Object.values(rebuilt.usersByDate)) {
+    for (const [date, stats] of Object.entries(dates)) mergeStats(rebuilt.byDate[date] ??= createEmptyStats(), stats);
+  }
   state.globalStats = rebuilt;
   await game.settings.set(MODULE_ID, "globalStats", state.globalStats);
   game.socket.emit(`module.${MODULE_ID}`, { type: "statsSnapshot", data: state.globalStats });
