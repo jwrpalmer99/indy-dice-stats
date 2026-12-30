@@ -750,6 +750,9 @@ export function extractActionType(message, roll, workflowMeta) {
   if (dnd5eFlags?.roll?.rollType) candidates.push(dnd5eFlags.roll.rollType);
   if (dnd5eFlags?.activity?.type) candidates.push(dnd5eFlags.activity.type);
 
+  const dnd4eFlags = message?.flags?.dnd4e;
+  if (dnd4eFlags?.roll?.type) candidates.push(dnd4eFlags.roll.type);
+
   const midiFlags = message?.flags?.["midi-qol"];
   if (midiFlags?.rollType) candidates.push(midiFlags.rollType);
   if (midiFlags?.type) candidates.push(midiFlags.type);
