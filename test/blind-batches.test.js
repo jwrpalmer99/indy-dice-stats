@@ -79,6 +79,26 @@ test("holds blind messages per player, including multi-part rolls, without publi
   assert.equal(getGlobalStats().totals.rolls, 5);
 });
 
+test("5e blind batches preserve legacy and current death saves alongside an ordinary save", async t => {
+  game.system = { id: "dnd5e" };
+  t.after(() => { delete game.system; });
+  await chat(t, "legacy", 3, "a", {
+    flags: { dnd5e: { roll: { type: "death" } } }, rolls: [roll(3, "save")]
+  });
+  await chat(t, "new", 11, "a", {
+    type: "save", system: { type: "death" }, rolls: [roll(11, "save")]
+  });
+  assert.equal(getGlobalStats().totals.rolls, 0);
+  assert.equal(state.latestRoll.actionType, "deathsave");
+  await chat(t, "ordinary", 15, "a", {
+    type: "save", system: { type: "ability", ability: "dex" }, rolls: [roll(15, "save")]
+  });
+  await settle(t);
+  const actions = settings.globalStats.users.a.actions;
+  assert.deepEqual(actions.deathsave.dice.d20.results, { 3: 1, 11: 1 });
+  assert.deepEqual(actions.save.details.dex.dice.d20.results, { 15: 1 });
+});
+
 test("defaults to immediate, respects disabled recording and keeps private rolls separate", async t => {
   assert.equal(config.blindRollBatchSize.default, 1);
   settings.blindRollBatchSize = 1;
