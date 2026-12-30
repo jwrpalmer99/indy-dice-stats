@@ -718,6 +718,7 @@ export function normalizeActionType(raw) {
   if (ITEM_ACTION_TYPE_MAP[value]) return ITEM_ACTION_TYPE_MAP[value];
   if (value.includes("attack") || value.includes("atk")) return "attack";
   if (value.includes("damage") || value.includes("dmg")) return "damage";
+  if (value === "deathsave") return "deathsave";
   if (value.includes("save") || value.includes("saving") || value.includes("saving-throw")) return "save";
   if (value.includes("skill") || value.includes("skill-check")) return "skill";
   if (value.includes("perception")) return "skill";
@@ -731,6 +732,8 @@ export function normalizeActionType(raw) {
 }
 
 export function extractActionType(message, roll, workflowMeta) {
+  // D&D 4e uses the same generic save type on both the message and its roll.
+  if (message?.flags?.dnd4e?.roll?.isDeathSave === true) return "deathsave";
   const candidates = [];
   let rollOptions = roll?.options || {};
   if ((!rollOptions || Object.keys(rollOptions).length === 0) && typeof roll === "string") {
@@ -1196,7 +1199,7 @@ export function buildPayloadFromRolls(rolls, actionType, userId) {
 }
 
 export function resolveRollActionType(roll, fallbackAction) {
-  if (!roll) return fallbackAction;
+  if (!roll || fallbackAction === "deathsave") return fallbackAction;
   let rollOptions = roll?.options || {};
   if ((!rollOptions || Object.keys(rollOptions).length === 0) && typeof roll === "string") {
     try {
