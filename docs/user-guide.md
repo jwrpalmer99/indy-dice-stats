@@ -20,9 +20,11 @@ If both rolls count, your system is providing usable dice. If only the chat comm
 ## What extra details are available?
 
 - **D&D 4e** can separate death saves from ordinary saves when the system marks them in chat.
-- **D&D 5e** can identify skills and saving throws. Midi-QOL workflows are also supported.
+- **D&D 5e** separates death saves from ordinary saves. Concentration saves count as saving throws. Skills, tools and initiative have their own categories. Use the Save/Check filter to narrow down a skill or ability. Spell attacks, damage and healing count under the action rolled, while a standalone spell formula counts under Spell. Hit Dice, hit point rolls and recharge rolls appear under Other. Midi-QOL cards can contain several actions.
 - **Pathfinder 2e** can identify roll categories and check details supplied by the system.
 - **Other systems** may supply recognisable labels such as Attack. Category and skill filters depend on the individual system and have not been verified across all systems.
+
+The updated 5e categories apply to newly recorded rolls. Earlier totals and blind rolls already waiting in a batch keep their original categories.
 
 ## Find a missing roll
 

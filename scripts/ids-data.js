@@ -727,19 +727,68 @@ export function normalizeActionType(raw) {
   return "other";
 }
 
+function getRollOptions(roll) {
+  return (parseRollJson(roll) ?? roll)?.options ?? {};
+}
+
+function legacy5eRoll(message, options) {
+  const card = message?.flags?.dnd5e?.roll;
+  const roll = options.flags?.dnd5e?.roll;
+  return card && roll ? { ...roll, ...card } : card ?? roll;
+}
+
+// 5e 6.x stores the kind of check/save on the chat card. Its rollType often
+// says only "check" or "save". Earlier versions used flags.dnd5e.roll instead.
+function dnd5eAction(message, options) {
+  if (globalThis.game?.system?.id !== "dnd5e") return null;
+  const system = message?.system;
+  const flags = options.flags?.dnd5e;
+  const legacy = legacy5eRoll(message, options);
+  const legacyType = safeLower(legacy?.type ?? legacy?.rollType);
+  const card = message?.type;
+  const rollType = safeLower(options.rollType ?? options.rolltype ?? options.type);
+  const midi = options["midi-qol"]?.rollType;
+
+  // Midi cards can mix attacks, saves and several damage rolls. The damage
+  // element (e.g. "fire") in options.type is not the action that produced it.
+  if (["healing", "temphp"].includes(options.type) || ["healing", "heal"].includes(rollType)) return "heal";
+  if (["defaultDamage", "otherDamage", "bonusDamage"].includes(midi)) return "damage";
+  if (midi === "attack" || rollType === "attack") return "attack";
+  if (rollType === "damage") return card === "healing" || legacyType === "healing" ? "heal" : "damage";
+
+  // A generic save/check on the roll must not erase a more precise subtype.
+  if (card === "save" && system?.type === "death") return "deathsave";
+  if ([legacyType, rollType].some(type => type === "death" || type === "deathsave")) return "deathsave";
+  if (midi === "save" || rollType === "save") return "save";
+  if (message?.flags?.core?.initiativeRoll || (card === "check" && system?.type === "initiative")) {
+    return "initiative";
+  }
+  if (rollType === "tool" || rollType === "toolcheck") return "tool";
+  if (rollType === "skill" || rollType === "initiative") return rollType;
+  if (card === "check" || rollType === "check" || rollType === "ability") {
+    if (system?.tool || legacy?.toolId || legacyType === "tool" || flags?.toolId) return "tool";
+    if (system?.skill || legacy?.skillId || legacyType === "skill" || flags?.skillId) return "skill";
+    if (legacyType === "initiative") return "initiative";
+    return "check";
+  }
+  if (card === "healing" || legacyType === "healing") return "heal";
+  if (["attack", "damage", "save"].includes(card)) return card;
+  if (card === "generic" && system?.item?.type === "spell") return "spell";
+  if (["hitDie", "hitPoints", "recharge"].includes(card)) return "other";
+  if (!rollType && !legacyType) {
+    const label = stripAdvantageMarkers(options.flavor || message?.flavor);
+    if (/^death sav(?:e|ing throw)$/i.test(label)) return "deathsave";
+  }
+  return null;
+}
+
 export function extractActionType(message, roll, workflowMeta) {
   // D&D 4e uses the same generic save type on both the message and its roll.
   if (message?.flags?.dnd4e?.roll?.isDeathSave === true) return "deathsave";
   const candidates = [];
-  let rollOptions = roll?.options || {};
-  if ((!rollOptions || Object.keys(rollOptions).length === 0) && typeof roll === "string") {
-    try {
-      const parsed = JSON.parse(roll);
-      rollOptions = parsed?.options || rollOptions;
-    } catch (err) {
-      // ignore parse errors for non-JSON roll strings
-    }
-  }
+  const rollOptions = getRollOptions(roll);
+  const action = dnd5eAction(message, rollOptions);
+  if (action) return action;
   if (rollOptions.rollType) candidates.push(rollOptions.rollType);
   if (rollOptions.rolltype) candidates.push(rollOptions.rolltype);
   if (rollOptions.type) candidates.push(rollOptions.type);
@@ -1324,17 +1373,12 @@ export function buildPayloadFromRolls(rolls, actionType, userId) {
   return payload;
 }
 
-export function resolveRollActionType(roll, fallbackAction) {
-  if (!roll || fallbackAction === "deathsave") return fallbackAction;
-  let rollOptions = roll?.options || {};
-  if ((!rollOptions || Object.keys(rollOptions).length === 0) && typeof roll === "string") {
-    try {
-      const parsed = JSON.parse(roll);
-      rollOptions = parsed?.options || rollOptions;
-    } catch (err) {
-      // ignore parse errors for non-JSON roll strings
-    }
-  }
+export function resolveRollActionType(roll, fallbackAction, message) {
+  if (!roll) return fallbackAction;
+  const rollOptions = getRollOptions(roll);
+  const action = dnd5eAction(message, rollOptions);
+  if (action) return action;
+  if (fallbackAction === "deathsave") return fallbackAction;
 
   const candidates = [];
   if (rollOptions.rollType) candidates.push(rollOptions.rollType);
@@ -1357,13 +1401,12 @@ export function resolveRollActionType(roll, fallbackAction) {
 export function resolveRollDetailKey(roll, actionType, message, workflowMeta) {
   if (!roll) return null;
   const detailCandidates = [];
-  let rollOptions = roll?.options || {};
-  if ((!rollOptions || Object.keys(rollOptions).length === 0) && typeof roll === "string") {
-    try {
-      const parsed = JSON.parse(roll);
-      rollOptions = parsed?.options || rollOptions;
-    } catch (err) {
-      // ignore parse errors for non-JSON roll strings
+  const rollOptions = getRollOptions(roll);
+  if (globalThis.game?.system?.id === "dnd5e") {
+    const legacy = legacy5eRoll(message, rollOptions);
+    if (actionType === "skill") detailCandidates.push(message?.system?.skill, legacy?.skillId);
+    if (["check", "save"].includes(actionType)) {
+      detailCandidates.push(message?.system?.ability, legacy?.ability, legacy?.abilityId);
     }
   }
   const flags = rollOptions?.flags || {};
@@ -1392,15 +1435,7 @@ export function resolveRollDetailKey(roll, actionType, message, workflowMeta) {
 }
 
 export function extractAdvantageState(roll, message) {
-  let rollOptions = roll?.options || {};
-  if ((!rollOptions || Object.keys(rollOptions).length === 0) && typeof roll === "string") {
-    try {
-      const parsed = JSON.parse(roll);
-      rollOptions = parsed?.options || rollOptions;
-    } catch (err) {
-      // ignore parse errors for non-JSON roll strings
-    }
-  }
+  const rollOptions = getRollOptions(roll);
 
   const sources = [
     rollOptions,
@@ -1460,7 +1495,7 @@ export function buildPayloadsFromRolls(rolls, fallbackAction, userId, message, w
     if (!roll) continue;
     const parsed = parseRollJson(roll, rollCache);
     const effectiveRoll = parsed || roll;
-    const actionType = resolveRollActionType(effectiveRoll, fallbackAction);
+    const actionType = resolveRollActionType(effectiveRoll, fallbackAction, message);
     const detailKey = resolveRollDetailKey(effectiveRoll, actionType, message, workflowMeta);
     const advantage = extractAdvantageState(effectiveRoll, message);
     const payloadKey = `${actionType}|${detailKey || "all"}`;
