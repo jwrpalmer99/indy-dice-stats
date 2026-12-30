@@ -162,7 +162,7 @@
     "Settings": {
       "Enabled": {
         "Name": "Enable dice tracking",
-        "Hint": "Track dice rolls for D&D 5e, Pathfinder 2e, and Midi-QOL workflows."
+        "Hint": "Track standard numeric chat rolls across game systems. D&D 4e, D&D 5e and Pathfinder 2e provide extra roll details. Midi-QOL is optional for 5e."
       },
       "RestrictToGm": {
         "Name": "Restrict module to GM",

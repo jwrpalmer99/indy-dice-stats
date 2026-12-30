@@ -1,7 +1,7 @@
 {
     "name":  "indy-dice-stats",
     "version":  "1.0.0",
-    "description":  "A module to track and visualize dice stats in D&D 4e, D&D 5e and Pathfinder 2e.",
+    "description":  "Track standard numeric chat rolls across game systems, with enhanced roll categorisation for D&D 4e, D&D 5e and Pathfinder 2e.",
     "main":  "index.js",
     "scripts":  {
                     "createSymlinks":  "node ./tools/create-symlinks.mjs",

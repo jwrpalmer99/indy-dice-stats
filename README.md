@@ -1,6 +1,8 @@
 # Indy Dice Stats
 
-A Foundry VTT module for D&D 4e, D&D 5e and Pathfinder 2e that tracks and monitors dice roll statistics per player, die type, action type, and save/check detail by session or in total. It also supports Midi-QOL workflows and provides a polished dashboard with charts and comparison tools.
+Indy Dice Stats tracks standard numeric dice rolls in Foundry VTT chat across game systems. Compare players, explore how often each face comes up and follow streaks over time. D&D 4e, D&D 5e and Pathfinder 2e have enhanced support for identifying what each roll was for.
+
+[User guide and compatibility check](https://github.com/jwrpalmer99/indy-dice-stats/blob/main/docs/user-guide.md) · [Foundry package](https://foundryvtt.com/packages/indy-dice-stats)
 
 <img width="911" height="862" alt="compare_stats" src="https://github.com/user-attachments/assets/c6aed73d-6fb9-4c80-99cd-fa4ce3a78987" />
 </br>
@@ -14,7 +16,7 @@ A Foundry VTT module for D&D 4e, D&D 5e and Pathfinder 2e that tracks and monito
 - Tracks roll distributions by player, action type, die type, and session/date.
 - Trend view over time for the selected die (click the Distribution title).
 - Streaks heatmap view (click the Distribution title to cycle views).
-- Supports D&D 5e, Pathfinder 2e, and Midi-QOL rolls. D&D 4e roll categories, including death saves, require a system version that supplies D&D 4e roll flags.
+- Recognises system-specific roll categories in D&D 4e, D&D 5e and Pathfinder 2e. Also supports Midi-QOL workflows in 5e.
 - Translation-ready UI and settings via `lang/en.json`.
 - Live "Latest Roll" monitor (optional, with d20-only and privacy-aware display).
 - Floating monitor window (scene control telescope icon), auto-resizes to show long rolls.
@@ -26,11 +28,18 @@ A Foundry VTT module for D&D 4e, D&D 5e and Pathfinder 2e that tracks and monito
 - Sockets ensure everyone is kept up to date as rolls happen.
 - Generate fake roll data in module settings so you can try it out!
 
-## Requirements
+## Compatibility
 
-- Foundry VTT v13 or v14
-- D&D 4e, D&D 5e or Pathfinder 2e
-- Optional: Midi-QOL (for workflow roll capture)
+Use Foundry VTT v13 or v14. Midi-QOL is optional.
+
+| Game system | What to expect |
+| --- | --- |
+| D&D 4e | Roll categories and separate death saves when the system identifies them in chat. |
+| D&D 5e | Standard rolls, skill and save details, and optional Midi-QOL workflow tracking. |
+| Pathfinder 2e | Roll categories and check details when the system supplies them. |
+| Other systems | Standard numeric chat rolls should count towards player, die and session statistics. Unrecognised actions appear under **Other**. |
+
+Support depends on the data sent to chat. A card that only displays a total, or dice that use symbols instead of numbers, may not provide usable results. We tested simulated d6, d20 and d100 rolls without system-specific data. Individual systems outside the three listed above remain unverified in live play.
 
 ## Installation
 
